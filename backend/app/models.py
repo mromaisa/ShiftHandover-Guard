@@ -30,6 +30,14 @@ class Finding(Row, Base):
     category: M[str]; severity: M[str]; description: M[str]
     evidence: M[dict] = col(JSON); sop_reference: M[str | None]
 
+class Evidence(Row, Base):
+    __tablename__ = "evidence"
+    investigation_id: M[int] = col(ForeignKey("investigations.id"))
+    type: M[str]; source: M[str]; verification_status: M[str]
+    content: M[dict] = col(JSON)
+    observed_at: M[datetime]; recorded_at: M[datetime] = col(default=now)
+    sop_version: M[str | None]
+
 class ToolLog(Row, Base):
     __tablename__ = "agent_tool_logs"
     investigation_id: M[int] = col(ForeignKey("investigations.id"))
@@ -49,3 +57,15 @@ class Task(Row, Base):
     equipment_id: M[str]; title: M[str]; description: M[str]
     status: M[str] = col(default="OPEN")
     source_proposal_id: M[int | None] = col(ForeignKey("action_proposals.id"), unique=True)
+
+class MonitoringRecord(Row, Base):
+    __tablename__ = "monitoring_records"
+    equipment_id: M[str]; recorded_at: M[datetime]; metric: M[str]
+    value: M[float]; unit: M[str]; status: M[str]
+    simulated: M[bool] = col(default=True)
+
+class InspectionRecord(Row, Base):
+    __tablename__ = "inspection_records"
+    equipment_id: M[str]; inspected_at: M[datetime]; inspector: M[str]
+    summary: M[str]; result: M[str]
+    simulated: M[bool] = col(default=True)

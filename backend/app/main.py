@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 from pathlib import Path
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -13,7 +14,28 @@ Base.metadata.create_all(engine)
 with Session() as s:
     if not s.scalar(select(m.Task)):
         s.add(m.Task(equipment_id="STORAGE-A", title="Check door seal (fictional)", description="Demo seed"))
-        s.commit()
+    now = m.now()
+    if not s.scalar(select(m.MonitoringRecord)):
+        s.add_all([
+            m.MonitoringRecord(equipment_id="STORAGE-A", recorded_at=now - timedelta(hours=3),
+                               metric="temperature_c", value=4.2, unit="C", status="OK", simulated=True),
+            m.MonitoringRecord(equipment_id="STORAGE-A", recorded_at=now - timedelta(hours=1, minutes=40),
+                               metric="temperature_c", value=8.1, unit="C", status="ALARM", simulated=True),
+            m.MonitoringRecord(equipment_id="STORAGE-A", recorded_at=now - timedelta(minutes=40),
+                               metric="temperature_c", value=4.6, unit="C", status="OK", simulated=True),
+        ])
+    if not s.scalar(select(m.InspectionRecord)):
+        s.add_all([
+            m.InspectionRecord(equipment_id="STORAGE-A", inspected_at=now - timedelta(hours=2),
+                               inspector="Demo technician",
+                               summary="Simulated pre-shift inspection: door seal and cooling unit checked.",
+                               result="PASS", simulated=True),
+            m.InspectionRecord(equipment_id="STORAGE-A", inspected_at=now - timedelta(minutes=25),
+                               inspector="Demo technician",
+                               summary="Simulated post-restart check: cooling running, temperature trending down.",
+                               result="OBSERVATION", simulated=True),
+        ])
+    s.commit()
 app = FastAPI(title="ShiftHandover Guard")
 API = "/api/v1"
 
@@ -80,6 +102,11 @@ def investigation(id: int, db=Depends(get_db)):
 def logs(id: int, db=Depends(get_db)):
     need(db, m.Investigation, id)
     return rows(db, m.ToolLog, m.ToolLog.investigation_id == id)
+
+@app.get(API + "/investigations/{id}/evidence")
+def evidence(id: int, db=Depends(get_db)):
+    need(db, m.Investigation, id)
+    return rows(db, m.Evidence, m.Evidence.investigation_id == id)
 
 @app.get(API + "/actions/pending")
 def pending(db=Depends(get_db)):

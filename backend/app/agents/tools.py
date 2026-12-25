@@ -7,6 +7,8 @@ from .. import models as m
 
 KB = Path(__file__).resolve().parents[2] / "knowledge_base"
 POLICY = json.loads((KB / "policy.json").read_text())
+_version = re.search(r"\bv\d+(?:\.\d+)*\b", (KB / "sop.md").read_text().splitlines()[0])
+SOP_VERSION = _version.group(0) if _version else None
 
 class NoArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -46,6 +48,25 @@ def validate_temperature(db, h, inv, a):
     result = "UNKNOWN" if t is None else "ABOVE_LIMIT" if t > limit else "WITHIN_LIMIT"
     return {"result": result, "reading_c": t, "limit_c": limit, "sop": POLICY["sop_code"]}
 
+def get_monitoring_inspection_records(db, h, inv, a):
+    mon = db.scalars(select(m.MonitoringRecord)
+                     .where(m.MonitoringRecord.equipment_id == h.equipment_id)
+                     .order_by(m.MonitoringRecord.recorded_at))
+    insp = db.scalars(select(m.InspectionRecord)
+                      .where(m.InspectionRecord.equipment_id == h.equipment_id)
+                      .order_by(m.InspectionRecord.inspected_at))
+    records = [{"kind": "monitoring", "id": r.id, "equipment_id": r.equipment_id,
+                "observed_at": r.recorded_at.isoformat(), "metric": r.metric,
+                "value": r.value, "unit": r.unit, "status": r.status,
+                "simulated": r.simulated} for r in mon]
+    records += [{"kind": "inspection", "id": r.id, "equipment_id": r.equipment_id,
+                 "observed_at": r.inspected_at.isoformat(), "inspector": r.inspector,
+                 "summary": r.summary, "result": r.result,
+                 "simulated": r.simulated} for r in insp]
+    records.sort(key=lambda x: x["observed_at"])
+    return {"records": records, "simulated": True,
+            "note": "Simulated demo records, not real sensor or inspection data."}
+
 def prepare_followup_action(db, h, inv, a: Action):
     p = db.scalar(select(m.Proposal).where(m.Proposal.investigation_id == inv.id))
     if not p:
@@ -57,6 +78,7 @@ TOOLS = {
     "search_sop": (search_sop, Query, "Search SOP passages (read-only)."),
     "check_missing_information": (check_missing_information, NoArgs, "List missing handover information."),
     "get_open_tasks": (get_open_tasks, NoArgs, "List open tasks for this equipment."),
+    "get_monitoring_inspection_records": (get_monitoring_inspection_records, NoArgs, "Retrieve simulated monitoring and inspection records for this equipment (read-only)."),
     "validate_temperature": (validate_temperature, NoArgs, "Deterministic threshold check."),
     "prepare_followup_action": (prepare_followup_action, Action, "Propose a task for human approval."),
 }
