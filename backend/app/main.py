@@ -3,11 +3,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .agents.orchestrator import investigate
+from .agents.verification import REQUIREMENTS
 from .database import Base, Session, engine, get_db
 from .incidents import attach_investigation, incident_detail, incident_for_investigation, transition_incident
 from .scenarios import list_scenarios, seed_scenarios
@@ -44,6 +46,7 @@ with Session() as s:
     s.commit()
 app = FastAPI(title="ShiftHandover Guard")
 API = "/api/v1"
+app.mount("/js", StaticFiles(directory=Path(__file__).resolve().parents[2] / "frontend" / "js"), name="js")
 
 class HandoverIn(BaseModel):
     equipment_id: str = Field(min_length=1, max_length=50)
@@ -130,6 +133,32 @@ def investigation(id: int, db=Depends(get_db)):
         "findings": findings,
         "proposals": rows(db, m.Proposal, m.Proposal.investigation_id == id),
         "verification": verification}
+
+@app.get(API + "/investigations")
+def investigations(db=Depends(get_db)):
+    return rows(db, m.Investigation)
+
+@app.get(API + "/investigations/{id}/findings")
+def findings(id: int, db=Depends(get_db)):
+    need(db, m.Investigation, id)
+    return rows(db, m.Finding, m.Finding.investigation_id == id)
+
+@app.get(API + "/investigations/{id}/verification")
+def verification(id: int, db=Depends(get_db)):
+    need(db, m.Investigation, id)
+    stored = db.scalars(select(m.Finding).where(
+        m.Finding.investigation_id == id, m.Finding.category == "verification").order_by(m.Finding.id))
+    results = {f.evidence["requirement"]: f.evidence for f in stored if "requirement" in f.evidence}
+    return [{"requirement": req, **results[req]} for req in REQUIREMENTS if req in results]
+
+@app.get(API + "/investigations/{id}/proposals")
+def proposals(id: int, db=Depends(get_db)):
+    need(db, m.Investigation, id)
+    return rows(db, m.Proposal, m.Proposal.investigation_id == id)
+
+@app.get(API + "/incidents")
+def incidents(db=Depends(get_db)):
+    return rows(db, m.Incident)
 
 @app.get(API + "/incidents/{id}")
 def incident(id: int, db=Depends(get_db)):
