@@ -94,9 +94,13 @@ def start(id: int, bg: BackgroundTasks, db=Depends(get_db)):
 
 @app.get(API + "/investigations/{id}")
 def investigation(id: int, db=Depends(get_db)):
-    return need(db, m.Investigation, id).dict() | {
-        "findings": rows(db, m.Finding, m.Finding.investigation_id == id),
-        "proposals": rows(db, m.Proposal, m.Proposal.investigation_id == id)}
+    inv = need(db, m.Investigation, id)
+    findings = rows(db, m.Finding, m.Finding.investigation_id == id)
+    verification = [f["evidence"] for f in findings if f["category"] == "verification"]
+    return inv.dict() | {
+        "findings": findings,
+        "proposals": rows(db, m.Proposal, m.Proposal.investigation_id == id),
+        "verification": verification}
 
 @app.get(API + "/investigations/{id}/logs")
 def logs(id: int, db=Depends(get_db)):
