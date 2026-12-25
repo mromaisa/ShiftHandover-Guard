@@ -820,6 +820,23 @@ select:focus {
   flex-wrap: wrap;
 }
 
+.timeline-head a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.timeline-head a:hover {
+  color: var(--accent-hover);
+}
+
+.timeline-details {
+  margin-top: var(--space-3);
+}
+
+.timeline-details h4 {
+  margin: 0 0 var(--space-2);
+}
+
 .evidence-card {
   border: 1px solid var(--border);
   border-radius: var(--radius);

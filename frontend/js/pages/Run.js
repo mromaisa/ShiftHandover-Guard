@@ -88,7 +88,7 @@ function Run(props) {
           ${inv.incident_id && html`<a href=${'#/closure/' + inv.incident_id}>Closure</a>`}
         </div>
       </${Card}>
-      <${SectionHeader} title="Agent run replay" description="Recorded tool activity in insertion order."/>
+      <${SectionHeader} title="Agent run replay" description="Recorded tool activity in execution order; no timestamps are stored."/>
       ${inv.status === 'RUNNING' && html`<${LoadingState} text=${`Investigation is running — ${logs.length} tool call(s) so far. Replay starts when it finishes.`}/>`}
       ${inv.status !== 'RUNNING' && html`<${Card}><${Replay} key=${id} logs=${logs}/></${Card}>`}
     </div>`}
