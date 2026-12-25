@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .agents.orchestrator import investigate
 from .database import Base, Session, engine, get_db
+from .incidents import attach_investigation, incident_detail, incident_for_investigation, transition_incident
 
 Base.metadata.create_all(engine)
 with Session() as s:
@@ -53,6 +54,14 @@ class Review(BaseModel):
     title: str | None = Field(None, min_length=3, max_length=120)
     description: str | None = Field(None, min_length=3, max_length=1000)
 
+class StartInvestigation(BaseModel):
+    incident_id: int | None = None
+
+class TransitionIn(BaseModel):
+    to_state: str
+    actor: str = Field(min_length=1, max_length=80)
+    reason: str | None = Field(None, max_length=500)
+
 def need(db, model, id):
     row = db.get(model, id)
     if not row:
@@ -85,22 +94,36 @@ def handover(id: int, db=Depends(get_db)):
     return need(db, m.Handover, id).dict()
 
 @app.post(API + "/handovers/{id}/investigate", status_code=202)
-def start(id: int, bg: BackgroundTasks, db=Depends(get_db)):
-    need(db, m.Handover, id)
+def start(id: int, bg: BackgroundTasks, body: StartInvestigation | None = None, db=Depends(get_db)):
+    h = need(db, m.Handover, id)
     inv = m.Investigation(handover_id=id)
-    db.add(inv); db.commit()
+    db.add(inv); db.flush()
+    incident = attach_investigation(db, h, inv.id, body.incident_id if body else None)
+    db.commit()
     bg.add_task(investigate, inv.id)
-    return inv.dict()
+    return inv.dict() | {"incident_id": incident.id}
 
 @app.get(API + "/investigations/{id}")
 def investigation(id: int, db=Depends(get_db)):
     inv = need(db, m.Investigation, id)
     findings = rows(db, m.Finding, m.Finding.investigation_id == id)
     verification = [f["evidence"] for f in findings if f["category"] == "verification"]
+    incident = incident_for_investigation(db, id)
     return inv.dict() | {
+        "incident_id": incident.id if incident else None,
         "findings": findings,
         "proposals": rows(db, m.Proposal, m.Proposal.investigation_id == id),
         "verification": verification}
+
+@app.get(API + "/incidents/{id}")
+def incident(id: int, db=Depends(get_db)):
+    return incident_detail(db, id)
+
+@app.post(API + "/incidents/{id}/transition")
+def transition(id: int, body: TransitionIn, db=Depends(get_db)):
+    transition_incident(db, id, body.to_state, actor=body.actor, reason=body.reason)
+    db.commit()
+    return incident_detail(db, id)
 
 @app.get(API + "/investigations/{id}/logs")
 def logs(id: int, db=Depends(get_db)):

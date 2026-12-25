@@ -24,6 +24,26 @@ class Investigation(Row, Base):
     summary: M[str] = col(default="")
     completed_at: M[datetime | None]; error_message: M[str | None]
 
+class Incident(Row, Base):
+    __tablename__ = "incidents"
+    equipment_id: M[str]
+    status: M[str] = col(default="REPORTED")
+    updated_at: M[datetime] = col(default=now)
+    closed_by: M[str | None]; closed_at: M[datetime | None]
+
+class IncidentTransition(Row, Base):
+    __tablename__ = "incident_transitions"
+    incident_id: M[int] = col(ForeignKey("incidents.id"))
+    from_state: M[str]; to_state: M[str]
+    actor: M[str]; actor_role: M[str]
+    reason: M[str | None]
+    requirements: M[dict | None] = col(JSON)
+
+class IncidentInvestigation(Row, Base):
+    __tablename__ = "incident_investigations"
+    incident_id: M[int] = col(ForeignKey("incidents.id"))
+    investigation_id: M[int] = col(ForeignKey("investigations.id"), unique=True)
+
 class Finding(Row, Base):
     __tablename__ = "findings"
     investigation_id: M[int] = col(ForeignKey("investigations.id"))
