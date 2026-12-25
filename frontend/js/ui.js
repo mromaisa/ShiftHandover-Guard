@@ -115,6 +115,26 @@ function EvidenceCard(props) {
   </article>`;
 }
 
+function evidenceProvenance(e) {
+  const content = (e && e.content) || {};
+  const status = ((e && e.verification_status) || '').toUpperCase();
+  const source = (e && e.source) || '';
+  const type = (e && e.type) || '';
+  if (content.simulated === true || status === 'SIMULATED') {
+    return {label: 'Simulated record', kind: 'simulated'};
+  }
+  if (source === 'operator_report' || type === 'handover_report' || type.startsWith('reported_')) {
+    return {label: 'Reported information', kind: 'reported'};
+  }
+  if (source === 'human' || source === 'reviewer' || status.includes('HUMAN') || status.includes('CONFIRMED')) {
+    return {label: 'Human-confirmed', kind: 'human'};
+  }
+  if (source === 'sop') return {label: 'Retrieved SOP reference', kind: 'retrieved'};
+  if (status === 'VERIFIED') return {label: 'Verified record', kind: 'retrieved'};
+  if (source === 'monitoring' || source === 'inspection') return {label: 'Retrieved record', kind: 'retrieved'};
+  return {label: 'Retrieved / other evidence', kind: 'retrieved'};
+}
+
 function ChecklistItem(props) {
   const item = props.item || props;
   const status = item.status || 'MISSING';
