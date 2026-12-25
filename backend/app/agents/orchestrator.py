@@ -69,6 +69,8 @@ def run_tool(db, h, inv, name, args):
     db.commit()
     return out
 
+from dotenv import load_dotenv
+load_dotenv()  # for GEMINI_API_KEY in .env
 def gemini(db, h, inv) -> Assessment:
     from google import genai
     from google.genai import types
