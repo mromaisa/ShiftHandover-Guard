@@ -30,11 +30,15 @@ function Card(props) {
 }
 
 function PrimaryButton(props) {
-  return html`<button class=${'primary ' + (props.className || '')} type=${props.type || 'button'} disabled=${props.disabled} onClick=${props.onClick}>${props.children}</button>`;
+  return html`<button class=${'primary ' + (props.className || '')} type=${props.type || 'button'} disabled=${props.disabled}
+    aria-busy=${props.busy ? 'true' : undefined} aria-label=${props.ariaLabel || undefined}
+    onClick=${props.onClick}>${props.children}</button>`;
 }
 
 function SecondaryButton(props) {
-  return html`<button class=${'secondary ' + (props.className || '')} type=${props.type || 'button'} disabled=${props.disabled} onClick=${props.onClick}>${props.children}</button>`;
+  return html`<button class=${'secondary ' + (props.className || '')} type=${props.type || 'button'} disabled=${props.disabled}
+    aria-busy=${props.busy ? 'true' : undefined} aria-label=${props.ariaLabel || undefined}
+    onClick=${props.onClick}>${props.children}</button>`;
 }
 
 function SectionHeader(props) {
@@ -158,14 +162,21 @@ function Checklist(props) {
 function DemoButton(props) {
   const [busy, setBusy] = useState(false);
   const start = async () => {
+    if (busy) return;
     setBusy(true);
     try {
-      const scenarios = await api('/scenarios');
-      const pick = scenarios.find(s => s.equipment_id === 'STORAGE-A')
-        || scenarios.find(s => s.key === 'verified-recovery')
-        || scenarios.find(s => s.handover_id);
-      if (!pick || !pick.handover_id) throw new Error('No seeded scenario available');
-      const inv = await api(`/handovers/${pick.handover_id}/investigate`, {});
+      if (props.onError) props.onError('');
+      const handover = await api('/handovers', {
+        equipment_id: 'STORAGE-A',
+        shift_name: 'Demo shift (simulated)',
+        outgoing_operator: 'Demo operator',
+        incoming_operator: 'Demo incoming operator',
+        report: 'Fictional simulated demo handover for STORAGE-A: temperature rose to 8 C, cooling was restarted, and a simulated post-restart check is available.',
+        incident_time: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+        current_temperature: 4.6,
+        incident_duration_minutes: 30,
+      });
+      const inv = await api(`/handovers/${handover.id}/investigate`, {});
       props.navigate('/run/' + inv.id);
     } catch (e) {
       if (props.onError) props.onError(e.message);
@@ -173,7 +184,12 @@ function DemoButton(props) {
       setBusy(false);
     }
   };
-  return html`<p><${PrimaryButton} disabled=${busy} onClick=${start}>${busy ? 'Starting investigation…' : (props.label || 'Run the demo')}</${PrimaryButton}></p>`;
+  return html`<div class="demo-cta">
+    <${PrimaryButton} disabled=${busy} busy=${busy} onClick=${start}>
+      ${busy ? 'Starting STORAGE-A demo…' : (props.label || 'Start Demo Investigation')}
+    </${PrimaryButton}>
+    <span class="field-hint">Creates a clearly labelled fictional STORAGE-A handover and investigates it using the seeded simulated monitoring and inspection records.</span>
+  </div>`;
 }
 
 function Layout(props) {
@@ -186,11 +202,11 @@ function Layout(props) {
       .catch(() => {});
     return () => { live = false; };
   }, []);
-  const demoMode = health && health.mode === 'offline';
   return html`<div class="app-shell">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <header class="app-nav">
       <div class="app-nav-inner">
-        <a class="brand" href="#/"><span class="brand-mark">SH</span><span>ShiftHandover Guard</span></a>
+        <a class="brand" href="#/"><span class="brand-mark" aria-hidden="true">SH</span><span>ShiftHandover Guard</span></a>
         <nav aria-label="Primary">
           ${NAV.map(([label, href, page]) => html`<a key=${href}
             class=${'nav-link ' + (props.active === page ? 'active' : '')}
@@ -201,11 +217,12 @@ function Layout(props) {
         </nav>
         <div class="nav-context">
           ${props.context && html`<a class="context-chip" href=${props.context.href}>${props.context.label}</a>`}
-          ${demoMode && html`<span class="demo-mode" title="Offline rule-based mode with simulated demo data">Demo Mode</span>`}
+          <${DemoModeIndicator} health=${health}/>
         </div>
       </div>
     </header>
-    <main>
+    <main id="main-content" tabIndex="-1">
+      <${DemoModeBanner} health=${health}/>
       ${props.banner && html`<${Banner} text=${props.banner} kind=${props.bannerKind || 'info'}/>`}
       ${props.children}
       <footer class="app-footer"><p class="muted">Decision support with fictional demo data. It does not certify safety.</p></footer>

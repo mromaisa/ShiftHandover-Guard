@@ -71,7 +71,10 @@ function Overview(props) {
       <h1>ShiftHandover Guard</h1>
       <p class="hero-subtitle">Evidence-Based Operational Incident Verification</p>
       <p class="page-desc">A decision-support system that investigates operational handovers, verifies incident evidence against configured requirements, and keeps consequential closure under human control.</p>
-      <${DemoButton} navigate=${props.navigate} onError=${setMsg} label="Start Demo Investigation"/>
+      <div class="hero-actions">
+        <${DemoButton} navigate=${props.navigate} onError=${setMsg} label="Start Demo Investigation"/>
+        <a class="btn btn-secondary" href="#/demos">Browse demo scenarios</a>
+      </div>
     </div>
     ${msg && html`<${ErrorState} message=${msg}/>`}
     ${loading && html`<${LoadingState} text="Loading investigations…"/>`}

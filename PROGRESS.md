@@ -28,6 +28,7 @@ Set GEMINI_API_KEY as an environment variable for Gemini mode (.env is not auto-
 | UI Phase 1 (shell, Overview, 6 procedure pages) | Written; new GETs tested |
 | UI Phase 2 (agent run replay) | Written; logs 1:1 verified |
 | UI Phase 3 (agent investigation visualization) | Verified; replay 1:1 with persisted logs |
+| UI Phase 4 (demo experience and final polish) | Verified; 30 pytest passed; E2E workflow check passed |
 
 ## Deviations from architecture
 - Models, routes and tools are merged into fewer files; no repository or service layers yet.
@@ -69,3 +70,4 @@ Set GEMINI_API_KEY as an environment variable for Gemini mode (.env is not auto-
 - 2026-12-25: UI Phase 2 task 9: Verification shows overall SATISFIED/MISSING/FAILED banner and 4-requirement checklist with evidence IDs, loading/empty/error states; unresolved never styled as passed. `node --check` OK; pytest → 29 passed.
 - 2026-12-25: UI Phase 2 task 10: Review shows summary, reviewer field, AI proposal cards (pending label, edit/approve/reject/create-task using existing endpoints), verification checklist and supporting evidence. `node --check` OK; pytest → 29 passed.
 - 2026-12-26: UI Phase 3: verified existing replay.js/Run.js polling; added `/logs` 1:1 insertion-order test; live temp-server check `/js/replay.js` 200, 6 logs match DB by id. `PYTHONPATH=. .venv_shiftguard/bin/pytest -q` → 30 passed; `node --check` OK.
+- 2026-12-26: UI Phase 4: added demo.js Demo Mode banner/indicator, scenario cards with simulated labels/Investigate, one-click STORAGE-A demo via POST /handovers, Overview/Closure/a11y/responsive polish. `node --check` OK; `PYTHONPATH=. .venv_shiftguard/bin/pytest -q` → 30 passed; E2E TestClient check: 4 scenarios, STORAGE-A 4/4 SATISFIED, 5 simulated evidence rows, 6 logs, reviewer CLOSED, blocked close 409, assets 200.
