@@ -27,6 +27,7 @@ Set GEMINI_API_KEY as an environment variable for Gemini mode (.env is not auto-
 | 8. Testing and demo | 2 workflow tests; demo pending |
 | UI Phase 1 (shell, Overview, 6 procedure pages) | Written; new GETs tested |
 | UI Phase 2 (agent run replay) | Written; logs 1:1 verified |
+| UI Phase 3 (agent investigation visualization) | Verified; replay 1:1 with persisted logs |
 
 ## Deviations from architecture
 - Models, routes and tools are merged into fewer files; no repository or service layers yet.
@@ -67,3 +68,4 @@ Set GEMINI_API_KEY as an environment variable for Gemini mode (.env is not auto-
 - 2026-12-25: UI Phase 2 task 8: Facts groups findings in EvidenceCards with SOP refs/related evidence; evidence cards show provenance chips (reported/retrieved/simulated/human-confirmed), source, status, observed time and JSON content. `node --check` OK; pytest → 29 passed.
 - 2026-12-25: UI Phase 2 task 9: Verification shows overall SATISFIED/MISSING/FAILED banner and 4-requirement checklist with evidence IDs, loading/empty/error states; unresolved never styled as passed. `node --check` OK; pytest → 29 passed.
 - 2026-12-25: UI Phase 2 task 10: Review shows summary, reviewer field, AI proposal cards (pending label, edit/approve/reject/create-task using existing endpoints), verification checklist and supporting evidence. `node --check` OK; pytest → 29 passed.
+- 2026-12-26: UI Phase 3: verified existing replay.js/Run.js polling; added `/logs` 1:1 insertion-order test; live temp-server check `/js/replay.js` 200, 6 logs match DB by id. `PYTHONPATH=. .venv_shiftguard/bin/pytest -q` → 30 passed; `node --check` OK.

@@ -57,3 +57,23 @@ def test_verification_endpoint_returns_four_requirement_rows():
 def test_new_sub_endpoints_404_for_unknown_investigation():
     for path in ("findings", "verification", "proposals"):
         assert c.get(f"{A}/investigations/999999/{path}").status_code == 404
+
+
+def test_logs_endpoint_matches_persisted_tool_logs_in_insertion_order():
+    from sqlalchemy import select
+    from app.database import Session
+    from app import models as m
+    body = ready_investigation()
+    logs = c.get(f"{A}/investigations/{body['id']}/logs").json()
+    with Session() as db:
+        persisted = list(db.scalars(
+            select(m.ToolLog).where(m.ToolLog.investigation_id == body["id"]).order_by(m.ToolLog.id)
+        ))
+    assert logs and len(logs) == len(persisted)
+    assert [l["id"] for l in logs] == [p.id for p in persisted] == sorted(p.id for p in persisted)
+    assert [(l["tool_name"], l["arguments"], l["result"], l["status"]) for l in logs] == [
+        (p.tool_name, p.arguments, p.result, p.status) for p in persisted
+    ]
+    assert all(l["status"] in ("OK", "FAILED") for l in logs)
+    assert all(isinstance(l["arguments"], dict) and isinstance(l["result"], dict) for l in logs)
+    assert all(set(l) == set(m.ToolLog.__table__.columns.keys()) for l in logs)
