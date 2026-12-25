@@ -14,6 +14,7 @@ class Row:
 class Handover(Row, Base):
     __tablename__ = "handovers"
     equipment_id: M[str]; shift_name: M[str]; outgoing_operator: M[str]; incoming_operator: M[str]; report: M[str]
+    incident_time: M[datetime | None]
     current_temperature: M[float | None]; incident_duration_minutes: M[int | None]
     status: M[str] = col(default="SUBMITTED")
 

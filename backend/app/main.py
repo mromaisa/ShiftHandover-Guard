@@ -1,10 +1,10 @@
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 from . import models as m
 from .agents.orchestrator import investigate
@@ -13,6 +13,9 @@ from .incidents import attach_investigation, incident_detail, incident_for_inves
 from .scenarios import list_scenarios, seed_scenarios
 
 Base.metadata.create_all(engine)
+with engine.begin() as conn:
+    if "incident_time" not in {c["name"] for c in inspect(conn).get_columns("handovers")}:
+        conn.execute(text("ALTER TABLE handovers ADD COLUMN incident_time DATETIME"))
 with Session() as s:
     if not s.scalar(select(m.Task)):
         s.add(m.Task(equipment_id="STORAGE-A", title="Check door seal (fictional)", description="Demo seed"))
@@ -48,6 +51,7 @@ class HandoverIn(BaseModel):
     outgoing_operator: str = Field(min_length=1, max_length=80)
     incoming_operator: str = Field(min_length=1, max_length=80)
     report: str = Field(min_length=5, max_length=5000)
+    incident_time: datetime | None = None
     current_temperature: float | None = Field(None, ge=-80, le=80)
     incident_duration_minutes: int | None = Field(None, ge=0)
 
@@ -87,7 +91,13 @@ def scenarios(db=Depends(get_db)):
 
 @app.post(API + "/handovers", status_code=201)
 def submit(body: HandoverIn, db=Depends(get_db)):
-    h = m.Handover(**body.model_dump())
+    data = body.model_dump()
+    if data["incident_time"] is not None:
+        incident_time = data["incident_time"]
+        if incident_time.tzinfo is None:
+            incident_time = incident_time.replace(tzinfo=timezone.utc)
+        data["incident_time"] = incident_time.astimezone(timezone.utc)
+    h = m.Handover(**data)
     db.add(h); db.commit()
     return h.dict()
 

@@ -4,6 +4,8 @@ os.environ.pop("GEMINI_API_KEY", None)
 from datetime import timedelta
 from fastapi.testclient import TestClient
 from app import models as m
+from app.agents import orchestrator
+from app.agents.orchestrator import Assessment
 from app.database import Session
 from app.main import app
 
@@ -14,9 +16,14 @@ SAT = {r: "SATISFIED" for r in
        ("incident_details", "temperature_checked", "recovery_reading", "inspection_record")}
 
 
-def submit(equipment, report="Temperature rose to 8 C. Cooling restarted.", temp=4.0, duration=30):
+def submit(equipment, report="Temperature rose to 8 C. Cooling restarted.", temp=4.0, duration=30,
+           incident_time="default"):
     body = {"equipment_id": equipment, "shift_name": "Night", "outgoing_operator": "A",
             "incoming_operator": "B", "report": report}
+    if incident_time == "default":
+        incident_time = m.now() - timedelta(minutes=200)
+    if incident_time is not None:
+        body["incident_time"] = incident_time.isoformat() if hasattr(incident_time, "isoformat") else incident_time
     if temp is not None:
         body["current_temperature"] = temp
     if duration is not None:
@@ -152,3 +159,83 @@ def test_recovery_satisfied_and_pre_incident_inspection_missing():
     v = vmap(d)
     assert v["recovery_reading"]["status"] == "SATISFIED"
     assert v["inspection_record"]["status"] == "MISSING"
+
+
+def fake_model(monkeypatch, summary="Incident resolved. Temperature recovered and inspection passed."):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    calls = []
+
+    def run(db, handover, investigation):
+        calls.append(investigation.id)
+        return Assessment(summary=summary,
+                          extracted_facts=["Incident resolved", "Inspection passed"],
+                          uncertainties=[])
+
+    monkeypatch.setattr(orchestrator, "gemini", run)
+    return calls
+
+
+def test_engine_collects_records_without_model_tools(monkeypatch):
+    equip = "VERIFY-NOTOOLS-1"
+    seed(equip,
+         temps=[(-180, 8.5, "ALARM"), (-60, 4.2, "OK")],
+         inspections=[(-30, "Tech", "Post-restart check", "PASS")])
+    calls = fake_model(monkeypatch)
+    d = investigate(equip, incident_time=m.now() - timedelta(minutes=120))
+    assert calls == [d["id"]]
+    assert c.get(f"{A}/investigations/{d['id']}/logs").json() == []
+    v = vmap(d)
+    assert v["recovery_reading"]["status"] == "SATISFIED"
+    assert v["inspection_record"]["status"] == "SATISFIED"
+    ev = evidence(d)
+    assert sum(e["type"] == "monitoring_record" for e in ev.values()) == 2
+    assert sum(e["type"] == "inspection_record" for e in ev.values()) == 1
+    assert all(ev[eid]["type"] == "monitoring_record"
+               for eid in v["recovery_reading"]["evidence_ids"])
+    assert all(ev[eid]["type"] == "inspection_record"
+               for eid in v["inspection_record"]["evidence_ids"])
+
+
+def test_recovery_and_inspection_must_be_after_incident_time():
+    equip = "VERIFY-TIME-1"
+    seed(equip,
+         temps=[(-180, 4.0, "OK")],
+         inspections=[(-120, "Tech", "Pre-incident check", "PASS")])
+    incident_time = m.now() - timedelta(minutes=90)
+    d = investigate(equip, temp=4.5, duration=10, incident_time=incident_time)
+    h = c.get(f"{A}/handovers/{d['handover_id']}").json()
+    assert h["incident_time"] is not None
+    v = vmap(d)
+    assert v["recovery_reading"]["status"] == "MISSING"
+    assert v["inspection_record"]["status"] == "MISSING"
+
+    seed(equip,
+         temps=[(-60, 4.2, "OK")],
+         inspections=[(-30, "Tech", "Post-incident check", "PASS")])
+    d2 = investigate(equip, temp=4.5, duration=10,
+                     incident_time=m.now() - timedelta(minutes=90))
+    v2 = vmap(d2)
+    assert v2["recovery_reading"]["status"] == "SATISFIED"
+    assert v2["inspection_record"]["status"] == "SATISFIED"
+
+
+def test_operator_values_and_fake_model_claim_do_not_satisfy(monkeypatch):
+    equip = "VERIFY-CLAIM-1"
+    seed(equip,
+         temps=[(-180, 4.0, "OK")],
+         inspections=[(-120, "Tech", "Pre-incident check", "PASS")])
+    calls = fake_model(monkeypatch)
+    d = investigate(
+        equip,
+        report="Temperature rose to 8 C, recovered to 4 C, maintenance inspected it, incident resolved.",
+        temp=4.0, duration=20, incident_time=m.now() - timedelta(minutes=90))
+    assert calls == [d["id"]]
+    v = vmap(d)
+    assert v["incident_details"]["status"] == "SATISFIED"
+    assert v["temperature_checked"]["status"] == "SATISFIED"
+    assert v["recovery_reading"]["status"] == "MISSING"
+    assert v["inspection_record"]["status"] == "MISSING"
+    assert v["recovery_reading"]["evidence_ids"] == []
+    assert v["inspection_record"]["evidence_ids"] == []
+    assert any(f["category"] == "extracted_fact" and "resolved" in f["description"].lower()
+               for f in d["findings"])

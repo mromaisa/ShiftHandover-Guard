@@ -1,4 +1,5 @@
 """Deterministic verification engine. Application-run; not an LLM tool."""
+from datetime import timezone
 from sqlalchemy import select
 from .. import models as m
 from .tools import POLICY, SOP_VERSION
@@ -9,6 +10,14 @@ SEVERITY = {"SATISFIED": "info", "MISSING": "medium", "FAILED": "high"}
 
 def _uniq(ids):
     return list(dict.fromkeys(ids))
+
+
+def _utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def _monitoring_content(r):
@@ -26,15 +35,17 @@ def _inspection_content(r):
 
 def _record_evidence_id(db, inv, record, kind):
     content = _monitoring_content(record) if kind == "monitoring" else _inspection_content(record)
+    expected_status = "SIMULATED" if record.simulated else "UNVERIFIED"
     existing = db.scalars(select(m.Evidence).where(
-        m.Evidence.investigation_id == inv.id, m.Evidence.type == f"{kind}_record")).all()
+        m.Evidence.investigation_id == inv.id, m.Evidence.type == f"{kind}_record",
+        m.Evidence.source == kind, m.Evidence.verification_status == expected_status)).all()
     for e in existing:
         if e.content.get("kind") == content["kind"] and e.content.get("id") == content["id"]:
             return e.id
     ts = m.now()
     observed = record.recorded_at if kind == "monitoring" else record.inspected_at
     ev = m.Evidence(investigation_id=inv.id, type=f"{kind}_record", source=kind,
-                    verification_status="SIMULATED" if record.simulated else "UNVERIFIED",
+                    verification_status=expected_status,
                     content=content, observed_at=observed, recorded_at=ts)
     db.add(ev)
     db.flush()
@@ -73,18 +84,18 @@ def _ensure_validation_evidence(db, inv, result, reading, limit, observed_at):
     return ev.id
 
 
-def _monitoring_temp(db, equipment_id):
-    q = (select(m.MonitoringRecord)
-         .where(m.MonitoringRecord.equipment_id == equipment_id)
-         .order_by(m.MonitoringRecord.recorded_at, m.MonitoringRecord.id))
-    return [r for r in db.scalars(q) if "temp" in (r.metric or "").lower()]
-
-
-def _inspections(db, equipment_id):
-    q = (select(m.InspectionRecord)
-         .where(m.InspectionRecord.equipment_id == equipment_id)
-         .order_by(m.InspectionRecord.inspected_at, m.InspectionRecord.id))
-    return list(db.scalars(q))
+def _collect_records(db, inv, equipment_id):
+    monitoring = list(db.scalars(select(m.MonitoringRecord).where(
+        m.MonitoringRecord.equipment_id == equipment_id).order_by(
+        m.MonitoringRecord.recorded_at, m.MonitoringRecord.id)))
+    inspections = list(db.scalars(select(m.InspectionRecord).where(
+        m.InspectionRecord.equipment_id == equipment_id).order_by(
+        m.InspectionRecord.inspected_at, m.InspectionRecord.id)))
+    for r in monitoring:
+        _record_evidence_id(db, inv, r, "monitoring")
+    for r in inspections:
+        _record_evidence_id(db, inv, r, "inspection")
+    return monitoring, inspections
 
 
 def _result(status, evidence_ids, detail):
@@ -96,6 +107,7 @@ def verify_handover(db, handover, investigation):
     h, inv = handover, investigation
     limit = POLICY["max_temp_c"]
     out = {}
+    monitoring, inspections = _collect_records(db, inv, h.equipment_id)
 
     report_text = (h.report or "").strip()
     report_id = _ensure_report_evidence(
@@ -135,19 +147,16 @@ def verify_handover(db, handover, investigation):
                   f"({POLICY['sop_code']}).")
         out["temperature_checked"] = _result(status, [val_id, temp_id] + sop_ids, detail)
 
-    temps = _monitoring_temp(db, h.equipment_id)
-    excursions = [r for r in temps if r.value is not None and r.value > limit]
-    anchor = excursions[0] if excursions else None
-
-    if anchor is None:
+    temps = [r for r in monitoring if "temp" in (r.metric or "").lower()]
+    incident_time = _utc(h.incident_time)
+    if incident_time is None:
         out["recovery_reading"] = _result(
-            "MISSING", [], "No monitoring temperature excursion found to anchor recovery.")
+            "MISSING", [], "Incident time is missing; recovery cannot be verified.")
     else:
-        after = [r for r in temps if (r.recorded_at, r.id) > (anchor.recorded_at, anchor.id)]
+        after = [r for r in temps if _utc(r.recorded_at) > incident_time]
         if not after:
-            anchor_id = _record_evidence_id(db, inv, anchor, "monitoring")
             out["recovery_reading"] = _result(
-                "MISSING", [anchor_id], "No monitoring reading taken after the incident.")
+                "MISSING", [], "No monitoring reading taken after the incident time.")
         else:
             latest = after[-1]
             ev_id = _record_evidence_id(db, inv, latest, "monitoring")
@@ -159,26 +168,28 @@ def verify_handover(db, handover, investigation):
                 detail = (f"Post-incident monitoring reading {latest.value} C is above the SOP limit "
                           f"of {limit} C.")
                 if (h.current_temperature is not None and h.current_temperature <= limit
-                        and latest.value > h.current_temperature):
+                        and latest.value is not None and latest.value > h.current_temperature):
                     detail += (f" This contradicts the operator-reported temperature of "
                                f"{h.current_temperature} C.")
                 out["recovery_reading"] = _result("FAILED", [ev_id], detail)
 
-    inspections = _inspections(db, h.equipment_id)
-    if anchor is not None:
-        inspections = [r for r in inspections
-                       if (r.inspected_at, r.id) > (anchor.recorded_at, anchor.id)]
-    if not inspections:
-        out["inspection_record"] = _result("MISSING", [], "No applicable inspection record found.")
+    if incident_time is None:
+        out["inspection_record"] = _result(
+            "MISSING", [], "Incident time is missing; inspection cannot be verified.")
     else:
-        latest = inspections[-1]
-        ev_id = _record_evidence_id(db, inv, latest, "inspection")
-        if (latest.result or "").strip().upper() in ("FAIL", "FAILED"):
+        applicable = [r for r in inspections if _utc(r.inspected_at) > incident_time]
+        if not applicable:
             out["inspection_record"] = _result(
-                "FAILED", [ev_id], f"Inspection record result is {latest.result}.")
+                "MISSING", [], "No inspection record found after the incident time.")
         else:
-            out["inspection_record"] = _result(
-                "SATISFIED", [ev_id], f"Inspection record result is {latest.result}.")
+            latest = applicable[-1]
+            ev_id = _record_evidence_id(db, inv, latest, "inspection")
+            if (latest.result or "").strip().upper() in ("FAIL", "FAILED"):
+                out["inspection_record"] = _result(
+                    "FAILED", [ev_id], f"Inspection record result is {latest.result}.")
+            else:
+                out["inspection_record"] = _result(
+                    "SATISFIED", [ev_id], f"Inspection record result is {latest.result}.")
 
     return {k: out[k] for k in REQUIREMENTS}
 

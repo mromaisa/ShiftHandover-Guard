@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from . import models as m
 from .agents.tools import SOP_VERSION
-from .agents.verification import REQUIREMENTS, verify_handover
+from .agents.verification import REQUIREMENTS, run_verification
 
 STATES = ("REPORTED", "INVESTIGATING", "BLOCKED", "READY_FOR_REVIEW", "CLOSED")
 TRANSITIONS = {
@@ -55,7 +55,7 @@ def _recheck(db, incident):
     handover = db.get(m.Handover, investigation.handover_id) if investigation else None
     if not handover:
         raise HTTPException(409, "Linked investigation or handover is missing")
-    results = verify_handover(db, handover, investigation)
+    results = run_verification(db, handover, investigation)
     return {req: results[req] for req in REQUIREMENTS}
 
 
@@ -111,7 +111,7 @@ def transition_incident(db, incident_id, to_state, *, actor, actor_role="operato
         if unsatisfied:
             checklist = _checklist(requirements)
             reasons = _reasons(checklist)
-            db.rollback()
+            db.commit()
             raise HTTPException(409, {
                 "message": "Requirements not satisfied",
                 "unsatisfied": unsatisfied,

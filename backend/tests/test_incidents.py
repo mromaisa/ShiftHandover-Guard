@@ -2,8 +2,10 @@ import os, tempfile
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/incidents.db"
 os.environ.pop("GEMINI_API_KEY", None)
 from datetime import timedelta
+from sqlalchemy import select
 from fastapi.testclient import TestClient
 from app import models as m
+from app.agents.verification import REQUIREMENTS
 from app.database import Session
 from app.main import app
 
@@ -12,9 +14,13 @@ A = "/api/v1"
 BOSS = "supervisor"
 
 
-def submit(equipment="STORAGE-A", temp=4.6, duration=30):
+def submit(equipment="STORAGE-A", temp=4.6, duration=30, incident_time="default"):
     body = {"equipment_id": equipment, "shift_name": "Night", "outgoing_operator": "A",
             "incoming_operator": "B", "report": "Temperature rose to 8 C. Cooling restarted."}
+    if incident_time == "default":
+        incident_time = m.now() - timedelta(minutes=240)
+    if incident_time is not None:
+        body["incident_time"] = incident_time.isoformat() if hasattr(incident_time, "isoformat") else incident_time
     if temp is not None:
         body["current_temperature"] = temp
     if duration is not None:
@@ -155,3 +161,43 @@ def test_cannot_attach_investigation_to_closed_or_other_equipment_incident():
     h2 = submit()
     r = c.post(f"{A}/handovers/{h2['id']}/investigate", json={"incident_id": other["incident_id"]})
     assert r.status_code == 409
+
+
+def test_close_recalculates_all_requirements_on_server():
+    equipment = "INC-RECALC-ALL-1"
+    seed(equipment, inspections=[(-30, "PASS")])
+    iid = start(equipment, temp=4.6, duration=30)["incident_id"]
+    assert get_incident(iid)["status"] == "READY_FOR_REVIEW"
+    before = get_incident(iid)
+
+    with Session() as s:
+        handover = s.scalar(select(m.Handover).where(
+            m.Handover.equipment_id == equipment).order_by(m.Handover.id.desc()))
+        handover.current_temperature = 8.0
+        handover.incident_duration_minutes = None
+        s.add(m.MonitoringRecord(
+            equipment_id=equipment, recorded_at=m.now() - timedelta(minutes=10),
+            metric="temperature_c", value=7.5, unit="C", status="ALARM", simulated=True))
+        s.add(m.InspectionRecord(
+            equipment_id=equipment, inspected_at=m.now() - timedelta(minutes=5),
+            inspector="Tech", summary="Post-ready recheck", result="FAIL", simulated=True))
+        s.commit()
+
+    r = act(iid, "CLOSED", actor=BOSS)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert set(detail["requirements"]) == set(REQUIREMENTS)
+    expected = {
+        "incident_details": "MISSING",
+        "temperature_checked": "FAILED",
+        "recovery_reading": "FAILED",
+        "inspection_record": "FAILED",
+    }
+    assert {k: v["status"] for k, v in detail["requirements"].items()} == expected
+    assert set(detail["unsatisfied"]) == set(REQUIREMENTS)
+
+    d = get_incident(iid)
+    assert d["status"] == "READY_FOR_REVIEW"
+    assert d["closed_by"] is None
+    assert len(d["history"]) == len(before["history"])
+    assert {item["requirement"]: item["status"] for item in d["checklist"]} == expected

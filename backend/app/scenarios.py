@@ -11,6 +11,7 @@ SCENARIOS = (
         "report": "Fictional demo handover: Temperature rose to 8 C and cooling was restarted. No post-restart records are available.",
         "current_temperature": 4.6,
         "incident_duration_minutes": 30,
+        "incident_time": -60,
         "monitoring": (),
         "inspections": (),
     },
@@ -22,6 +23,7 @@ SCENARIOS = (
         "report": "Fictional demo handover: Temperature rose to 8 C and cooling was restarted. Monitoring and inspection records are available.",
         "current_temperature": 4.6,
         "incident_duration_minutes": 30,
+        "incident_time": -180,
         "monitoring": ((-180, 8.5, "ALARM"), (-60, 4.2, "OK")),
         "inspections": ((-30, "Post-restart check", "PASS"),),
     },
@@ -33,6 +35,7 @@ SCENARIOS = (
         "report": "Fictional demo handover: Temperature rose to 8 C and cooling was restarted. Duration was not recorded.",
         "current_temperature": 4.6,
         "incident_duration_minutes": None,
+        "incident_time": -180,
         "monitoring": ((-180, 8.5, "ALARM"), (-60, 4.2, "OK")),
         "inspections": ((-30, "Post-restart check", "PASS"),),
     },
@@ -44,6 +47,7 @@ SCENARIOS = (
         "report": "Fictional demo handover: Temperature rose to 8 C, cooling was restarted, and operator reports a current temperature of 4 C.",
         "current_temperature": 4.0,
         "incident_duration_minutes": 30,
+        "incident_time": -180,
         "monitoring": ((-180, 8.5, "ALARM"), (-60, 7.2, "ALARM")),
         "inspections": ((-30, "Post-restart check", "PASS"),),
     },
@@ -53,7 +57,11 @@ SCENARIOS = (
 def seed_scenarios(db):
     current = m.now()
     for spec in SCENARIOS:
-        if db.scalar(select(m.Handover.id).where(m.Handover.equipment_id == spec["equipment_id"])):
+        existing = db.scalar(select(m.Handover).where(
+            m.Handover.equipment_id == spec["equipment_id"]).order_by(m.Handover.id))
+        if existing:
+            if existing.incident_time is None:
+                existing.incident_time = existing.created_at + timedelta(minutes=spec["incident_time"])
             continue
         db.add(m.Handover(
             equipment_id=spec["equipment_id"],
@@ -61,6 +69,7 @@ def seed_scenarios(db):
             outgoing_operator="Demo operator",
             incoming_operator="Demo incoming operator",
             report=spec["report"],
+            incident_time=current + timedelta(minutes=spec["incident_time"]),
             current_temperature=spec["current_temperature"],
             incident_duration_minutes=spec["incident_duration_minutes"],
         ))
