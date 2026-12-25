@@ -10,6 +10,7 @@ from . import models as m
 from .agents.orchestrator import investigate
 from .database import Base, Session, engine, get_db
 from .incidents import attach_investigation, incident_detail, incident_for_investigation, transition_incident
+from .scenarios import list_scenarios, seed_scenarios
 
 Base.metadata.create_all(engine)
 with Session() as s:
@@ -36,6 +37,7 @@ with Session() as s:
                                summary="Simulated post-restart check: cooling running, temperature trending down.",
                                result="OBSERVATION", simulated=True),
         ])
+    seed_scenarios(s)
     s.commit()
 app = FastAPI(title="ShiftHandover Guard")
 API = "/api/v1"
@@ -78,6 +80,10 @@ def ui():
 @app.get("/health")
 def health():
     return {"status": "ok", "mode": "gemini" if os.getenv("GEMINI_API_KEY") else "offline"}
+
+@app.get(API + "/scenarios")
+def scenarios(db=Depends(get_db)):
+    return list_scenarios(db)
 
 @app.post(API + "/handovers", status_code=201)
 def submit(body: HandoverIn, db=Depends(get_db)):

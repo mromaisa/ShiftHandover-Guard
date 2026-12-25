@@ -56,16 +56,17 @@ def seed(equipment, inspections=()):
 
 
 def test_transitions_history_and_multiple_investigations():
-    first = start()
+    first = start(temp=8.0)
     iid = first["incident_id"]
     d = get_incident(iid)
-    assert d["status"] == "INVESTIGATING"
+    assert d["status"] == "BLOCKED"
     assert d["investigation_ids"] == [first["id"]]
-    assert [(h["from_state"], h["to_state"]) for h in d["history"]] == [("REPORTED", "INVESTIGATING")]
+    assert [(h["from_state"], h["to_state"]) for h in d["history"]] == [
+        ("REPORTED", "INVESTIGATING"), ("INVESTIGATING", "BLOCKED")]
     assert d["history"][0]["actor"] == "system"
+    assert d["history"][-1]["actor_role"] == "system"
 
     assert act(iid, "REPORTED").status_code == 409
-    assert act(iid, "BLOCKED", reason="Waiting for parts").status_code == 200
     assert act(iid, "READY_FOR_REVIEW").status_code == 409
     assert act(iid, "INVESTIGATING").status_code == 200
     assert act(iid, "READY_FOR_REVIEW").status_code == 200
@@ -73,16 +74,16 @@ def test_transitions_history_and_multiple_investigations():
     second = start(incident_id=iid)
     assert second["incident_id"] == iid
     d = get_incident(iid)
-    assert d["status"] == "INVESTIGATING"
+    assert d["status"] == "READY_FOR_REVIEW"
     assert d["investigation_ids"] == [first["id"], second["id"]]
-    assert d["history"][-1]["from_state"] == "READY_FOR_REVIEW"
-    assert d["history"][-1]["to_state"] == "INVESTIGATING"
-    assert len(d["history"]) == 5
+    assert len(d["history"]) == 6
+    assert [(h["from_state"], h["to_state"]) for h in d["history"][-2:]] == [
+        ("READY_FOR_REVIEW", "INVESTIGATING"), ("INVESTIGATING", "READY_FOR_REVIEW")]
 
 
 def test_close_requires_reviewer_and_ready_state_with_recheck_snapshot():
     iid = start()["incident_id"]
-    assert act(iid, "READY_FOR_REVIEW").status_code == 200
+    assert get_incident(iid)["status"] == "READY_FOR_REVIEW"
     before = get_incident(iid)
 
     denied = act(iid, "CLOSED", actor="operator")
@@ -108,18 +109,21 @@ def test_close_requires_reviewer_and_ready_state_with_recheck_snapshot():
 
 def test_reviewer_cannot_close_from_investigating():
     iid = start()["incident_id"]
+    assert act(iid, "INVESTIGATING").status_code == 200
+    before = get_incident(iid)
+    assert before["status"] == "INVESTIGATING"
     r = act(iid, "CLOSED", actor=BOSS)
     assert r.status_code == 409
     d = get_incident(iid)
     assert d["status"] == "INVESTIGATING"
-    assert len(d["history"]) == 1
+    assert len(d["history"]) == len(before["history"])
 
 
 def test_close_rechecks_current_requirements_after_ready():
     equipment = "INC-RECHECK-1"
     seed(equipment, inspections=[(-30, "PASS")])
     iid = start(equipment, temp=4.6, duration=30)["incident_id"]
-    assert act(iid, "READY_FOR_REVIEW").status_code == 200
+    assert get_incident(iid)["status"] == "READY_FOR_REVIEW"
     before = get_incident(iid)
 
     with Session() as s:
@@ -141,7 +145,7 @@ def test_close_rechecks_current_requirements_after_ready():
 
 def test_cannot_attach_investigation_to_closed_or_other_equipment_incident():
     iid = start()["incident_id"]
-    c.post(f"{A}/incidents/{iid}/transition", json={"to_state": "READY_FOR_REVIEW", "actor": "operator"})
+    assert get_incident(iid)["status"] == "READY_FOR_REVIEW"
     assert act(iid, "CLOSED", actor=BOSS).status_code == 200
     h = submit()
     r = c.post(f"{A}/handovers/{h['id']}/investigate", json={"incident_id": iid})

@@ -59,6 +59,36 @@ def _recheck(db, incident):
     return {req: results[req] for req in REQUIREMENTS}
 
 
+def _checklist(results):
+    return [{
+        "requirement": req,
+        "status": results[req]["status"],
+        "detail": results[req]["detail"],
+        "evidence_ids": results[req].get("evidence_ids", []),
+    } for req in REQUIREMENTS if req in results]
+
+
+def _reasons(checklist):
+    return [f"{item['requirement']}: {item['detail']}"
+            for item in checklist if item["status"] != "SATISFIED"]
+
+
+def record_verification_outcome(db, investigation_id, results):
+    link = db.scalar(select(m.IncidentInvestigation).where(
+        m.IncidentInvestigation.investigation_id == investigation_id))
+    incident = db.get(m.Incident, link.incident_id) if link else None
+    if not incident or incident.status != "INVESTIGATING":
+        return
+    checklist = _checklist(results)
+    reasons = _reasons(checklist)
+    if reasons:
+        transition_incident(db, incident.id, "BLOCKED", actor="system",
+                            actor_role="system", reason="Blocked: " + "; ".join(reasons))
+    else:
+        transition_incident(db, incident.id, "READY_FOR_REVIEW", actor="system",
+                            actor_role="system", reason="All deterministic requirements satisfied")
+
+
 def transition_incident(db, incident_id, to_state, *, actor, actor_role="operator", reason=None):
     if not actor or not actor.strip():
         raise HTTPException(422, "Actor is required")
@@ -79,11 +109,15 @@ def transition_incident(db, incident_id, to_state, *, actor, actor_role="operato
         requirements = _recheck(db, incident)
         unsatisfied = [req for req, r in requirements.items() if r["status"] != "SATISFIED"]
         if unsatisfied:
+            checklist = _checklist(requirements)
+            reasons = _reasons(checklist)
             db.rollback()
             raise HTTPException(409, {
                 "message": "Requirements not satisfied",
                 "unsatisfied": unsatisfied,
                 "requirements": requirements,
+                "checklist": checklist,
+                "reasons": reasons,
             })
         snapshot = {"sop_version": SOP_VERSION, "requirements": requirements}
 
@@ -109,4 +143,17 @@ def incident_detail(db, incident_id):
     investigation_ids = list(db.scalars(select(m.IncidentInvestigation.investigation_id).where(
         m.IncidentInvestigation.incident_id == incident_id).order_by(
         m.IncidentInvestigation.investigation_id)))
-    return incident.dict() | {"history": history, "investigation_ids": investigation_ids}
+    results = {}
+    if investigation_ids:
+        findings = db.scalars(select(m.Finding).where(
+            m.Finding.investigation_id == investigation_ids[-1],
+            m.Finding.category == "verification").order_by(m.Finding.id))
+        results = {f.evidence["requirement"]: f.evidence for f in findings
+                   if "requirement" in f.evidence}
+    checklist = _checklist(results)
+    return incident.dict() | {
+        "history": history,
+        "investigation_ids": investigation_ids,
+        "checklist": checklist,
+        "reasons": _reasons(checklist),
+    }

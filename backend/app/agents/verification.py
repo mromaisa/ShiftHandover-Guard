@@ -156,9 +156,13 @@ def verify_handover(db, handover, investigation):
                     "SATISFIED", [ev_id],
                     f"Post-incident monitoring reading {latest.value} C is within the SOP limit of {limit} C.")
             else:
-                out["recovery_reading"] = _result(
-                    "FAILED", [ev_id],
-                    f"Post-incident monitoring reading {latest.value} C is above the SOP limit of {limit} C.")
+                detail = (f"Post-incident monitoring reading {latest.value} C is above the SOP limit "
+                          f"of {limit} C.")
+                if (h.current_temperature is not None and h.current_temperature <= limit
+                        and latest.value > h.current_temperature):
+                    detail += (f" This contradicts the operator-reported temperature of "
+                               f"{h.current_temperature} C.")
+                out["recovery_reading"] = _result("FAILED", [ev_id], detail)
 
     inspections = _inspections(db, h.equipment_id)
     if anchor is not None:

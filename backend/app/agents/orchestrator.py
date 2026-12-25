@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel
 from .. import models as m
 from ..database import Session
+from ..incidents import record_verification_outcome
 from .tools import SOP_VERSION, TOOLS
 from .verification import run_verification
 
@@ -114,7 +115,8 @@ def investigate(investigation_id: int):
         db.commit()
         try:
             a = (gemini if os.getenv("GEMINI_API_KEY") else offline)(db, h, inv)
-            run_verification(db, h, inv)
+            results = run_verification(db, h, inv)
+            record_verification_outcome(db, inv.id, results)
             for x in a.extracted_facts:
                 add_finding(db, inv, "extracted_fact", x, {"source": "model reading of report"})
             for x in a.uncertainties:
