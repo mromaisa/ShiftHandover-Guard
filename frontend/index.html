@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShiftHandover Guard</title>
+<style>
+:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:auto;padding:1rem}
+input,textarea,button{font:inherit;padding:.5rem;margin:.25rem 0;box-sizing:border-box}input,textarea{width:100%}
+article{border-left:4px solid #1d6fa5;padding-left:.75rem;margin:.75rem 0;white-space:pre-wrap}
+</style>
+<div id="root"></div>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.js"></script>
+<script>
+const html = htm.bind(React.createElement), {useState} = React;
+const api = async (path, body) => {
+  const r = await fetch('/api/v1' + path, body && {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail));
+  return d;
+};
+const FIELDS = {equipment_id:'Equipment ID', shift_name:'Shift', outgoing_operator:'Outgoing operator', incoming_operator:'Incoming operator', current_temperature:'Current temperature (°C, optional)', incident_duration_minutes:'Duration (minutes, optional)'};
+const LABELS = {extracted_fact:'Extracted facts (AI reading)', missing_information:'Missing information', unresolved_task:'Unresolved tasks', validation:'Rule checks', sop_evidence:'SOP evidence', uncertainty:'Uncertainties'};
+function App() {
+  const [f, setF] = useState({equipment_id:'STORAGE-A', report:''});
+  const [inv, setInv] = useState(null), [logs, setLogs] = useState([]), [msg, setMsg] = useState(''), [who, setWho] = useState('supervisor');
+  const run = fn => async () => { try { setMsg(''); await fn(); } catch (e) { setMsg(e.message); } };
+  const load = async id => {
+    const d = await api('/investigations/' + id);
+    setInv(d); setLogs(await api(`/investigations/${id}/logs`));
+    if (d.status === 'RUNNING') setTimeout(run(() => load(id)), 1500);
+  };
+  const submit = run(async () => {
+    const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''));
+    const h = await api('/handovers', body);
+    await load((await api(`/handovers/${h.id}/investigate`, {})).id);
+  });
+  const act = (p, verb) => run(async () => {
+    await api(`/actions/${p.id}/${verb}`, {reviewer: who, title: p.title, description: p.description});
+    await load(inv.id);
+  });
+  const edit = (p, key, value) => setInv({...inv, proposals: inv.proposals.map(x => x.id === p.id ? {...x, [key]: value} : x)});
+  const input = k => e => setF({...f, [k]: e.target.value});
+  return html`<main><h1>ShiftHandover Guard</h1><p>Decision support with fictional demo data. It does not certify safety.</p>
+    ${Object.entries(FIELDS).map(([k, label]) => html`<label key=${k}>${label}<input value=${f[k] || ''} onChange=${input(k)}/></label>`)}
+    <label>Handover report<textarea rows="4" value=${f.report} onChange=${input('report')}/></label>
+    <button onClick=${submit}>Submit and investigate</button><p role="alert">${msg}</p>
+    ${inv && html`<section><h2>Investigation: ${inv.status}</h2><p>${inv.summary || inv.error_message}</p>
+      ${Object.entries(LABELS).map(([k, label]) => { const list = inv.findings.filter(x => x.category === k);
+        return list.length > 0 && html`<div key=${k}><h3>${label}</h3>${list.map(x => html`<article key=${x.id}>${x.description}</article>`)}</div>`; })}
+      <h3>Tool timeline</h3><ol>${logs.map(l => html`<li key=${l.id}>${l.tool_name}: ${l.status}</li>`)}</ol>
+      <h3>Proposed actions</h3><label>Reviewer<input value=${who} onChange=${e => setWho(e.target.value)}/></label>
+      ${inv.proposals.map(p => html`<article key=${p.id}><strong>${p.status}</strong>
+        <input value=${p.title} onChange=${e => edit(p, 'title', e.target.value)}/>
+        <textarea value=${p.description} onChange=${e => edit(p, 'description', e.target.value)}/>
+        ${p.status === 'PENDING_APPROVAL' && html`<button onClick=${act(p, 'approve')}>Approve</button> <button onClick=${act(p, 'reject')}>Reject</button>`}
+        ${p.status === 'APPROVED' && html`<button onClick=${act(p, 'execute')}>Create task</button>`}
+        ${p.execution_result && `Created task #${p.execution_result.task_id}`}</article>`)}
+    </section>`}</main>`;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App}/>`);
+</script>

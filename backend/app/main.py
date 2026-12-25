@@ -1,0 +1,127 @@
+import os
+from pathlib import Path
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from . import models as m
+from .agents.orchestrator import investigate
+from .database import Base, Session, engine, get_db
+
+Base.metadata.create_all(engine)
+with Session() as s:
+    if not s.scalar(select(m.Task)):
+        s.add(m.Task(equipment_id="STORAGE-A", title="Check door seal (fictional)", description="Demo seed"))
+        s.commit()
+app = FastAPI(title="ShiftHandover Guard")
+API = "/api/v1"
+
+class HandoverIn(BaseModel):
+    equipment_id: str = Field(min_length=1, max_length=50)
+    shift_name: str = Field(min_length=1, max_length=50)
+    outgoing_operator: str = Field(min_length=1, max_length=80)
+    incoming_operator: str = Field(min_length=1, max_length=80)
+    report: str = Field(min_length=5, max_length=5000)
+    current_temperature: float | None = Field(None, ge=-80, le=80)
+    incident_duration_minutes: int | None = Field(None, ge=0)
+
+class Review(BaseModel):
+    reviewer: str
+    title: str | None = Field(None, min_length=3, max_length=120)
+    description: str | None = Field(None, min_length=3, max_length=1000)
+
+def need(db, model, id):
+    row = db.get(model, id)
+    if not row:
+        raise HTTPException(404, "Not found")
+    return row
+
+def rows(db, model, *where):
+    return [r.dict() for r in db.scalars(select(model).where(*where).order_by(model.id))]
+
+@app.get("/")
+def ui():
+    return FileResponse(Path(__file__).resolve().parents[2] / "frontend" / "index.html")
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "mode": "gemini" if os.getenv("GEMINI_API_KEY") else "offline"}
+
+@app.post(API + "/handovers", status_code=201)
+def submit(body: HandoverIn, db=Depends(get_db)):
+    h = m.Handover(**body.model_dump())
+    db.add(h); db.commit()
+    return h.dict()
+
+@app.get(API + "/handovers")
+def handovers(db=Depends(get_db)):
+    return rows(db, m.Handover)
+
+@app.get(API + "/handovers/{id}")
+def handover(id: int, db=Depends(get_db)):
+    return need(db, m.Handover, id).dict()
+
+@app.post(API + "/handovers/{id}/investigate", status_code=202)
+def start(id: int, bg: BackgroundTasks, db=Depends(get_db)):
+    need(db, m.Handover, id)
+    inv = m.Investigation(handover_id=id)
+    db.add(inv); db.commit()
+    bg.add_task(investigate, inv.id)
+    return inv.dict()
+
+@app.get(API + "/investigations/{id}")
+def investigation(id: int, db=Depends(get_db)):
+    return need(db, m.Investigation, id).dict() | {
+        "findings": rows(db, m.Finding, m.Finding.investigation_id == id),
+        "proposals": rows(db, m.Proposal, m.Proposal.investigation_id == id)}
+
+@app.get(API + "/investigations/{id}/logs")
+def logs(id: int, db=Depends(get_db)):
+    need(db, m.Investigation, id)
+    return rows(db, m.ToolLog, m.ToolLog.investigation_id == id)
+
+@app.get(API + "/actions/pending")
+def pending(db=Depends(get_db)):
+    return rows(db, m.Proposal, m.Proposal.status == "PENDING_APPROVAL")
+
+def decide(db, id, body: Review, status):
+    # Prototype only: a reviewer name is not authentication.
+    if body.reviewer not in os.getenv("REVIEWERS", "supervisor").split(","):
+        raise HTTPException(403, "Reviewer not authorized")
+    need(db, m.Proposal, id)
+    changes = body.model_dump(exclude={"reviewer"}, exclude_none=True)
+    done = db.execute(update(m.Proposal).where(m.Proposal.id == id, m.Proposal.status == "PENDING_APPROVAL")
+                      .values(status=status, reviewed_by=body.reviewer, reviewed_at=m.now(), **changes))
+    if not done.rowcount:
+        raise HTTPException(409, "Proposal is not pending")
+    db.commit()
+    db.expire_all()
+    return db.get(m.Proposal, id).dict()
+
+@app.post(API + "/actions/{id}/approve")
+def approve(id: int, body: Review, db=Depends(get_db)):
+    return decide(db, id, body, "APPROVED")
+
+@app.post(API + "/actions/{id}/reject")
+def reject(id: int, body: Review, db=Depends(get_db)):
+    return decide(db, id, body, "REJECTED")
+
+@app.post(API + "/actions/{id}/execute")
+def execute(id: int, db=Depends(get_db)):
+    p = need(db, m.Proposal, id)
+    if p.status == "EXECUTED":
+        return p.dict()
+    if p.status != "APPROVED":
+        raise HTTPException(409, "Proposal is not approved")
+    inv = db.get(m.Investigation, p.investigation_id)
+    h = db.get(m.Handover, inv.handover_id)
+    try:
+        task = m.Task(equipment_id=h.equipment_id, title=p.title, description=p.description, source_proposal_id=id)
+        db.add(task); db.flush()
+        p.status, p.execution_result = "EXECUTED", {"task_id": task.id}
+        db.commit()
+    except IntegrityError:  # a concurrent request created the task first
+        db.rollback()
+    db.refresh(p)
+    return p.dict()
